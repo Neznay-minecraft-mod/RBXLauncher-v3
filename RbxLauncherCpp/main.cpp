@@ -612,9 +612,9 @@ static bool exeIcon(const fs::path& exe, Img& out) {
     UINT id = 0;
     std::wstring w = exe.wstring();
     if (PrivateExtractIconsW(w.c_str(), 0, 256, 256, &ic, &id, 1, 0) < 1 || !ic) {
-        HICON small = nullptr;
-        if (ExtractIconExW(w.c_str(), 0, &ic, &small, 1) < 1 || !ic) return false;
-        if (small) DestroyIcon(small);
+        HICON hSmall = nullptr;
+        if (ExtractIconExW(w.c_str(), 0, &ic, &hSmall, 1) < 1 || !ic) return false;
+        if (hSmall) DestroyIcon(hSmall);
     }
     Gdiplus::Bitmap* b = Gdiplus::Bitmap::FromHICON(ic);
     bool ok = b && bmpToImg(*b, out);
