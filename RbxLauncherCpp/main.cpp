@@ -97,6 +97,7 @@ struct Config {
     bool anim = true, autoApply = true, minAfter = false, overlay = true, ring = true, gradient = true, onboarded = false, autoRotate = true, flipV = true;
     char nick[64] = "", game[64] = "", playerPath[512] = "", studioPath[512] = "", centerImg[512] = "";
     std::string skyKind, skyKey;
+    char apiKey[2048] = "";
     Flags fl;
     std::map<std::string, std::array<float, 2>> layout;
 };
@@ -105,9 +106,8 @@ static bool cfgDirty = false;
 static const int MSAA_VAL[4] = {0, 1, 2, 4};
 
 static std::map<std::string, std::array<float, 2>> defLayout() {
-    return {{"shop", {.1f, .18f}}, {"skin", {.1f, .34f}}, {"sky", {.1f, .5f}}, {"opt", {.1f, .66f}},
-            {"vis", {.9f, .18f}}, {"folder", {.9f, .34f}}, {"settings", {.9f, .5f}},
-            {"bar", {.5f, .74f}}, {"friends", {.5f, .9f}}};
+    return {{"skin", {.09f, .2f}}, {"sky", {.09f, .38f}}, {"opt", {.09f, .56f}}, {"vis", {.09f, .74f}}, {"shop", {.09f, .91f}},
+            {"friends", {.9f, .52f}}, {"bar", {.5f, .87f}}};
 }
 static void loadCfg() {
     cfg.layout = defLayout();
@@ -121,7 +121,7 @@ static void loadCfg() {
         B("anim", cfg.anim); B("autoApply", cfg.autoApply); B("minAfter", cfg.minAfter); B("overlay", cfg.overlay);
         B("ring", cfg.ring); B("gradient", cfg.gradient); B("onboarded", cfg.onboarded); B("autoRotate", cfg.autoRotate); B("flipV", cfg.flipV);
         St("nick", cfg.nick, 64); St("game", cfg.game, 64); St("playerPath", cfg.playerPath, 512);
-        St("studioPath", cfg.studioPath, 512); St("centerImg", cfg.centerImg, 512);
+        St("studioPath", cfg.studioPath, 512); St("apiKey", cfg.apiKey, 2048); St("centerImg", cfg.centerImg, 512);
         if (j.contains("skyKind")) cfg.skyKind = j["skyKind"].get<std::string>();
         if (j.contains("skyKey")) cfg.skyKey = j["skyKey"].get<std::string>();
         if (j.contains("fl")) {
@@ -133,7 +133,7 @@ static void loadCfg() {
             fi("fps", cfg.fl.fps); fi("tex", cfg.fl.tex); fi("msaa", cfg.fl.msaa);
             if (f.contains("extra") && f["extra"].is_string()) setStr(cfg.fl.extra, 1024, f["extra"].get<std::string>());
         }
-        if (j.contains("layout") && j.value("layout_v", 0) == 2)
+        if (j.contains("layout") && j.value("layout_v", 0) == 3)
             for (auto& [k, v] : j["layout"].items())
                 if (v.is_array() && v.size() == 2) cfg.layout[k] = {v[0].get<float>(), v[1].get<float>()};
     } catch (...) {}
@@ -144,7 +144,7 @@ static void saveCfg() {
     j["anim"] = cfg.anim; j["autoApply"] = cfg.autoApply; j["minAfter"] = cfg.minAfter; j["overlay"] = cfg.overlay;
     j["ring"] = cfg.ring; j["gradient"] = cfg.gradient; j["onboarded"] = cfg.onboarded; j["autoRotate"] = cfg.autoRotate; j["flipV"] = cfg.flipV; j["nick"] = cfg.nick; j["game"] = cfg.game;
     j["playerPath"] = cfg.playerPath; j["studioPath"] = cfg.studioPath; j["centerImg"] = cfg.centerImg;
-    j["skyKind"] = cfg.skyKind; j["skyKey"] = cfg.skyKey; j["layout_v"] = 2;
+    j["apiKey"] = cfg.apiKey; j["skyKind"] = cfg.skyKind; j["skyKey"] = cfg.skyKey; j["layout_v"] = 3;
     j["fl"] = {{"enabled", cfg.fl.enabled}, {"toStudio", cfg.fl.toStudio}, {"grass", cfg.fl.grass}, {"shadows", cfg.fl.shadows},
                {"postfx", cfg.fl.postfx}, {"d3d11", cfg.fl.d3d11}, {"fps", cfg.fl.fps}, {"tex", cfg.fl.tex},
                {"msaa", cfg.fl.msaa}, {"extra", cfg.fl.extra}};
@@ -172,13 +172,22 @@ static fs::path latestVer(const fs::path& root, const char* exe) {
 static void findVersions(fs::path& player, fs::path& studio) {
     player = cfg.playerPath[0] ? P(cfg.playerPath) : fs::path();
     studio = cfg.studioPath[0] ? P(cfg.studioPath) : fs::path();
-    fs::path roots[3] = {envPath(L"LOCALAPPDATA") / "Roblox" / "Versions",
+    fs::path local = envPath(L"LOCALAPPDATA");
+    fs::path roots[5] = {local / "Roblox" / "Versions", local / "Bloxstrap" / "Versions", local / "Fishstrap" / "Versions",
                          envPath(L"ProgramFiles(x86)", L"C:\\Program Files (x86)") / "Roblox" / "Versions",
                          envPath(L"ProgramFiles", L"C:\\Program Files") / "Roblox" / "Versions"};
-    for (auto& r : roots) {
-        if (player.empty()) player = latestVer(r, "RobloxPlayerBeta.exe");
-        if (studio.empty()) studio = latestVer(r, "RobloxStudioBeta.exe");
-    }
+    auto newest = [&](const char* exe) {
+        fs::path best; fs::file_time_type bt{}; std::error_code ec;
+        for (auto& r : roots) {
+            fs::path p = latestVer(r, exe);
+            if (p.empty()) continue;
+            auto t = fs::last_write_time(p / exe, ec);
+            if (best.empty() || t > bt) { best = p; bt = t; }
+        }
+        return best;
+    };
+    if (player.empty()) player = newest("RobloxPlayerBeta.exe");
+    if (studio.empty()) studio = newest("RobloxStudioBeta.exe");
 }
 
 // ===================== небо =====================
@@ -194,37 +203,23 @@ static int faceIdx(const std::string& f) { for (int i = 0; i < 6; i++) if (f == 
 static std::vector<std::pair<fs::path, int>> skyTargets(const fs::path& ver) {
     std::vector<std::pair<fs::path, int>> out;
     if (ver.empty()) return out;
-    fs::path content = ver / "content", dir;
     std::error_code ec;
-    auto hasFaces = [&](const fs::path& d) {
-        std::error_code e;
-        if (!fs::is_directory(d, e)) return false;
-        for (auto& x : fs::directory_iterator(d, e)) {
-            std::string p, f;
-            if (faceParse(S(x.path().filename()), p, f)) return true;
-        }
-        return false;
-    };
-    for (const char* rel : {"sky", "textures/sky"})
-        if (hasFaces(content / rel)) { dir = content / rel; break; }
-    if (dir.empty() && fs::exists(content, ec)) {
-        for (auto it = fs::recursive_directory_iterator(content, fs::directory_options::skip_permission_denied, ec);
-             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            std::string p, f;
-            if (it->is_regular_file(ec) && faceParse(S(it->path().filename()), p, f)) { dir = it->path().parent_path(); break; }
-        }
-    }
-    if (dir.empty()) return out;
-    for (auto& x : fs::directory_iterator(dir, ec)) {
+    for (auto it = fs::recursive_directory_iterator(ver, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         std::string p, f;
-        if (faceParse(S(x.path().filename()), p, f)) out.push_back({x.path(), faceIdx(f)});
+        if (it->is_regular_file(ec) && faceParse(S(it->path().filename()), p, f) && lower(p).rfind("sky", 0) == 0)
+            out.push_back({it->path(), faceIdx(f)});
+    }
+    if (out.empty()) {  // Player кладёт небо сюда; если файлов нет, создаём сами
+        fs::path d = ver / "PlatformContent" / "pc" / "textures" / "sky";
+        for (int i = 0; i < 6; i++) out.push_back({d / (std::string("sky512_") + FACES[i] + ".tex"), i});
     }
     return out;
 }
 static std::map<std::string, FaceSet> scanSets(const fs::path& studio) {
     std::map<std::string, FaceSet> sets;
     std::error_code ec;
-    fs::path root = studio / "content";
+    fs::path root = studio;
     if (studio.empty() || !fs::exists(root, ec)) return sets;
     std::map<std::string, FaceSet> tmp;
     std::map<std::string, int> cnt;
@@ -242,37 +237,44 @@ static std::map<std::string, FaceSet> scanSets(const fs::path& studio) {
     for (auto& [k, v] : tmp) if (cnt[k] == 6) sets[k] = v;
     return sets;
 }
-static void backupFiles(const fs::path& ver, const std::vector<std::pair<fs::path, int>>& t) {
+static int restoreTree(const fs::path& bdir, const fs::path& ver) {
     std::error_code ec;
-    fs::path b = BACKUP / ver.filename();
-    fs::create_directories(b, ec);
-    for (auto& [f, i] : t)
-        if (!fs::exists(b / f.filename(), ec)) fs::copy_file(f, b / f.filename(), ec);
+    int n = 0;
+    if (!fs::exists(bdir, ec)) return 0;
+    for (auto it = fs::recursive_directory_iterator(bdir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        fs::path rel = fs::relative(it->path(), bdir, ec);
+        if (rel.extension() == ".new") { fs::path r2 = rel; r2.replace_extension(""); fs::remove(ver / r2, ec); n++; }
+        else if (writeFile(ver / rel, readFile(it->path()))) n++;
+    }
+    return n;
 }
 static std::string applySky(const fs::path& ver, const std::string& kind, const std::string& key,
                             const std::map<std::string, FaceSet>& sets) {
-    auto t = skyTargets(ver);
-    if (t.empty()) return "Не нашёл файлы неба в этой версии Roblox";
-    backupFiles(ver, t);
+    if (ver.empty()) return "Roblox не найден";
     int n = 0;
-    for (auto& [f, fi] : t) {
+    std::error_code ec;
+    for (auto& [f, fi] : skyTargets(ver)) {
         if (fi < 0) continue;
         fs::path src;
-        if (kind == "mine") src = SKIES / P(key) / (std::string(FACES[fi]) + ".png");  // Roblox читает PNG и под именем .tex
+        if (kind == "mine") src = SKIES / P(key) / (std::string(FACES[fi]) + ".png");
         else { auto it = sets.find(key); if (it != sets.end()) src = it->second[fi]; }
-        std::error_code ec;
-        if (!src.empty() && fs::exists(src, ec) && writeFile(f, readFile(src))) n++;
+        if (src.empty() || !fs::exists(src, ec)) continue;
+        std::string data = readFile(src);
+        fs::path bk = BACKUP / ver.filename() / "sky" / fs::relative(f, ver, ec);
+        fs::path mark = bk; mark += ".new";
+        fs::create_directories(bk.parent_path(), ec);
+        fs::create_directories(f.parent_path(), ec);
+        if (!fs::exists(bk, ec) && !fs::exists(mark, ec)) {
+            if (fs::exists(f, ec)) fs::copy_file(f, bk, ec); else writeFile(mark, "");
+        }
+        if (writeFile(f, data)) n++;
     }
-    return n ? "Небо применено (" + std::to_string(n) + " граней)" : "Небо не найдено или набор пуст";
+    return n ? "Небо применено (" + std::to_string(n) + " файлов)" : "Не удалось записать небо (закрой Roblox и повтори)";
 }
 static std::string restoreSky(const fs::path& ver) {
-    std::error_code ec;
-    fs::path b = BACKUP / ver.filename();
-    if (ver.empty() || !fs::exists(b, ec)) return "Оригинал ещё не сохранялся: небо не менялось";
-    int n = 0;
-    for (auto& [f, fi] : skyTargets(ver))
-        if (fs::exists(b / f.filename(), ec) && writeFile(f, readFile(b / f.filename()))) n++;
-    return "Оригинальное небо возвращено (" + std::to_string(n) + ")";
+    int n = ver.empty() ? 0 : restoreTree(BACKUP / ver.filename() / "sky", ver);
+    return n ? "Оригинальное небо возвращено" : "Небо ещё не менялось";
 }
 static std::vector<std::string> mySkies() {
     std::vector<std::string> v;
@@ -378,7 +380,7 @@ static std::string saveSky(std::string name, const FaceSet& faces) {
 }
 
 // ===================== сеть (WinHTTP) =====================
-static bool httpReq(const std::string& url, std::string& out, const std::string* body = nullptr) {
+static bool httpReq(const std::string& url, std::string& out, const std::string* body = nullptr, const std::string& apiKey = "", int* status = nullptr) {
     std::wstring wu = U2W(url);
     wchar_t host[256] = {}, path[2048] = {}, extra[2048] = {};
     URL_COMPONENTS uc{};
@@ -396,6 +398,9 @@ static bool httpReq(const std::string& url, std::string& out, const std::string*
                                          uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
     if (r) {
         std::wstring hdr = L"Content-Type: application/json\r\n";
+        if (!apiKey.empty()) hdr += L"x-api-key: " + U2W(apiKey) + L"\r\n";
+        DWORD dec = 3;  // распаковывать gzip/deflate (CDN Roblox сжимает файлы)
+        WinHttpSetOption(r, 118, &dec, sizeof(dec));
         if (WinHttpSendRequest(r, hdr.c_str(), (DWORD)-1L, body ? (LPVOID)body->data() : nullptr, body ? (DWORD)body->size() : 0,
                                body ? (DWORD)body->size() : 0, 0) && WinHttpReceiveResponse(r, nullptr)) {
             DWORD code = 0, sz = sizeof(code);
@@ -409,6 +414,7 @@ static bool httpReq(const std::string& url, std::string& out, const std::string*
                 out.append(buf.data(), got);
             }
             ok = code >= 200 && code < 300;
+            if (status) *status = (int)code;
         }
     }
     if (r) WinHttpCloseHandle(r);
@@ -514,11 +520,11 @@ struct SubDef { int start = 0, count = 0, mat = -1; };
 struct MatDef { std::string name; int tex = -1; float kd[3] = {1, 1, 1}; };
 struct Model {
     std::vector<Vtx> v; std::vector<SubDef> subs; std::vector<MatDef> mats; std::vector<Img> texs;
-    float mn[3] = {0, 0, 0}, mx[3] = {1, 1, 1}, cam[3] = {0, 0, 0}, fov = 30; bool hasCam = false;
+    float mn[3] = {0, 0, 0}, mx[3] = {1, 1, 1}, cam[3] = {0, 0, 0}, fov = 30; bool hasCam = false, real = false;
 };
 struct GpuModel {
     ID3D11Buffer* vb = nullptr; std::vector<SubDef> subs; std::vector<MatDef> mats; std::vector<Tex> texs;
-    float c[3] = {0, 0, 0}, sz[3] = {1, 1, 1}, phi0 = 0, fov = 30; bool ready = false;
+    float c[3] = {0, 0, 0}, sz[3] = {1, 1, 1}, phi0 = 0, fov = 30; bool ready = false, real = false;
 };
 struct FriendUI { std::string name; Tex tex; };
 struct Async {
@@ -528,7 +534,7 @@ struct Async {
     std::vector<std::pair<std::string, Img>> fr;
     std::map<std::string, FaceSet> sets;
     Model model;
-    std::string msg;
+    std::string msg, skinMsg;
 };
 static Async A;
 static std::atomic<int> model3dState{0};  // 0 нет, 1 грузится, 2 готово, 3 ошибка
@@ -547,7 +553,7 @@ struct State {
     GpuModel gm;
     float frScroll = 0, yaw = 0, pitch = 0, zoom = 1.f;
     double lastDrag = -10;
-    int loginState = 0; std::string loginErr; char nickBuf[64] = "";
+    int loginState = 0; std::string skinMsg; std::string loginErr; char nickBuf[64] = "";
     FaceSet pending; char nameBuf[64] = "";
     RECT savedRect{};
     double lastWatch = -10, lastSave = 0;
@@ -726,14 +732,86 @@ static bool parseModel(const std::string& obj, const std::string& mtl, const std
     for (auto& v : m.v) for (int k = 0; k < 3; k++) { m.mn[k] = std::min(m.mn[k], v.p[k]); m.mx[k] = std::max(m.mx[k], v.p[k]); }
     return true;
 }
-static bool fetchModel(long long id, Model& m) {
+static void addTri(Model& m, const float a[3], const float b[3], const float c[3], const float na[3], const float nb[3], const float nc[3]) {
+    const float* p[3] = {a, b, c}; const float* n[3] = {na, nb, nc};
+    for (int i = 0; i < 3; i++) { Vtx v{}; for (int k = 0; k < 3; k++) { v.p[k] = p[i][k]; v.n[k] = n[i][k]; } m.v.push_back(v); }
+}
+static void beginPart(Model& m, unsigned col) {
+    MatDef d; d.kd[0] = ((col >> 16) & 255) / 255.f; d.kd[1] = ((col >> 8) & 255) / 255.f; d.kd[2] = (col & 255) / 255.f;
+    m.mats.push_back(d);
+    SubDef s; s.start = (int)m.v.size(); s.mat = (int)m.mats.size() - 1; m.subs.push_back(s);
+}
+static void endPart(Model& m) { m.subs.back().count = (int)m.v.size() - m.subs.back().start; }
+static void addBox(Model& m, float cx, float cy, float cz, float w, float h, float d, unsigned col) {
+    beginPart(m, col);
+    float hs[3] = {w / 2, h / 2, d / 2}, c[3] = {cx, cy, cz};
+    for (int ax = 0; ax < 3; ax++)
+        for (int sg = -1; sg <= 1; sg += 2) {
+            int u = (ax + 1) % 3, v = (ax + 2) % 3;
+            float q[4][3], n[3] = {0, 0, 0}; n[ax] = (float)sg;
+            const int su[4] = {-1, 1, 1, -1}, sv[4] = {-1, -1, 1, 1};
+            for (int i = 0; i < 4; i++) { q[i][ax] = c[ax] + sg * hs[ax]; q[i][u] = c[u] + su[i] * hs[u]; q[i][v] = c[v] + sv[i] * hs[v]; }
+            addTri(m, q[0], q[1], q[2], n, n, n); addTri(m, q[0], q[2], q[3], n, n, n);
+        }
+    endPart(m);
+}
+static void addCyl(Model& m, float cy, float r, float h, unsigned col) {
+    beginPart(m, col);
+    const int N = 40;
+    for (int i = 0; i < N; i++) {
+        float a0 = i * 2 * PI_F / N, a1 = (i + 1) * 2 * PI_F / N;
+        float p0[3] = {r * std::sin(a0), cy - h / 2, r * std::cos(a0)}, p1[3] = {r * std::sin(a1), cy - h / 2, r * std::cos(a1)};
+        float p2[3] = {p1[0], cy + h / 2, p1[2]}, p3[3] = {p0[0], cy + h / 2, p0[2]};
+        float n0[3] = {std::sin(a0), 0, std::cos(a0)}, n1[3] = {std::sin(a1), 0, std::cos(a1)};
+        addTri(m, p0, p1, p2, n0, n1, n1); addTri(m, p0, p2, p3, n0, n1, n0);
+        float up[3] = {0, 1, 0}, dn[3] = {0, -1, 0}, ct[3] = {0, cy + h / 2, 0}, cb[3] = {0, cy - h / 2, 0};
+        addTri(m, ct, p3, p2, up, up, up); addTri(m, cb, p1, p0, dn, dn, dn);
+    }
+    endPart(m);
+}
+// порядок цветов: голова, торс, левая рука, правая рука, левая нога, правая нога
+static Model blockyModel(std::array<unsigned, 6> c) {
+    Model m;
+    if (c[1] == c[0]) { c[1] = 0x7c3aed; c[4] = c[5] = 0x2b3350; }
+    addBox(m, -.51f, 1, 0, .98f, 2, 1, c[4]); addBox(m, .51f, 1, 0, .98f, 2, 1, c[5]);
+    addBox(m, 0, 3.01f, 0, 2, 2, 1.02f, c[1]);
+    addBox(m, -1.52f, 3.01f, 0, .98f, 2, 1, c[2]); addBox(m, 1.52f, 3.01f, 0, .98f, 2, 1, c[3]);
+    addCyl(m, 4.62f, .62f, 1.18f, c[0]);
+    addBox(m, -.2f, 4.76f, .6f, .1f, .24f, .08f, 0x101010); addBox(m, .2f, 4.76f, .6f, .1f, .24f, .08f, 0x101010);
+    addBox(m, 0, 4.36f, .61f, .4f, .07f, .06f, 0x101010);
+    addBox(m, -.22f, 4.4f, .6f, .07f, .1f, .06f, 0x101010); addBox(m, .22f, 4.4f, .6f, .07f, .1f, .06f, 0x101010);
+    m.mn[0] = -2.02f; m.mn[1] = 0; m.mn[2] = -.65f; m.mx[0] = 2.02f; m.mx[1] = 5.21f; m.mx[2] = .65f;
+    return m;
+}
+static std::array<unsigned, 6> fetchBodyColors(long long id) {
+    std::array<unsigned, 6> c = {0xf5cd30, 0x0d69ac, 0xf5cd30, 0xf5cd30, 0xa4bd47, 0xa4bd47};
+    static const std::map<int, unsigned> BC = {{1,0xf2f3f3},{5,0xd7c59a},{9,0xe8bac8},{11,0x80bbdb},{18,0xcc8e69},{21,0xc4281c},{23,0x0d69ac},{24,0xf5cd30},
+        {26,0x1b2a35},{28,0x287f47},{29,0xa1c48c},{36,0xf3cf9b},{37,0x4b974b},{38,0xa05f35},{101,0xda867a},{102,0x6e99ca},{104,0x6b327c},{105,0xe29b40},
+        {106,0xda8541},{119,0xa4bd47},{125,0xeab892},{141,0x27462d},{192,0x694028},{194,0xa3a2a5},{199,0x635f62},{208,0xe5e4df},{217,0x7c5c46},{226,0xfdea8d},
+        {1001,0xf8f8f8},{1002,0xcdcdcd},{1003,0x111111},{1004,0xff0000},{1007,0xa34b4b},{1010,0x0000ff},{1016,0xff66cc},{1019,0x00ffff},{1023,0x8c5b9f},{1025,0xffc9c9},{1030,0xffcc99}};
     std::string r;
+    if (!httpReq("https://avatar.roblox.com/v1/users/" + std::to_string(id) + "/avatar", r)) return c;
+    json j = json::parse(r, nullptr, false);
+    if (!j.is_object() || !j.contains("bodyColors")) return c;
+    const char* keys[6] = {"headColorId", "torsoColorId", "leftArmColorId", "rightArmColorId", "leftLegColorId", "rightLegColorId"};
+    for (int i = 0; i < 6; i++) {
+        auto it = BC.find(j["bodyColors"].value(keys[i], 0));
+        if (it != BC.end()) c[i] = it->second;
+    }
+    return c;
+}
+static bool fetchModel(long long id, Model& m, const std::string& key, std::string& why) {
+    std::string r;
+    int code = 0;
     json j;
     for (int a = 0; a < 8; a++) {
-        if (!httpReq("https://thumbnails.roblox.com/v1/users/avatar-3d?userId=" + std::to_string(id), r)) return false;
+        if (!httpReq("https://thumbnails.roblox.com/v1/users/avatar-3d?userId=" + std::to_string(id), r, nullptr, key, &code)) {
+            why = code == 401 || code == 403 ? "Roblox не принял API-ключ (нужно право thumbnails: read)" : "Roblox не отдал 3D (код " + std::to_string(code) + ")";
+            return false;
+        }
         j = json::parse(r, nullptr, false);
         if (j.is_object() && j.value("state", std::string("")) == "Completed" && j.contains("imageUrl") && j["imageUrl"].is_string()) break;
-        if (a == 7) return false;
+        if (a == 7) { why = "Roblox ещё готовит 3D-модель, нажми «Обновить»"; return false; }
         Sleep(1500);
     }
     std::string meta;
@@ -751,7 +829,8 @@ static bool fetchModel(long long id, Model& m) {
             if (httpReq(hashUrl(hashes.back()), tb)) loadImgMem(tb, im);
             m.texs.push_back(std::move(im));
         }
-    if (!parseModel(objs, mtls, hashes, m)) return false;
+    if (!parseModel(objs, mtls, hashes, m)) { why = "Не удалось разобрать 3D-модель"; return false; }
+    m.real = true;
     try {
         if (md.contains("aabb")) {
             auto& a = md["aabb"];
@@ -873,6 +952,7 @@ static void buildGpuModel(const Model& m) {
     G.gm.fov = m.fov > 5 ? m.fov : 30;
     if (m.hasCam) G.gm.phi0 = std::atan2(m.cam[0] - G.gm.c[0], m.cam[2] - G.gm.c[2]);
     G.gm.ready = true;
+    G.gm.real = m.real;
 }
 static void render3D() {
     if (!G.gm.ready || !rtvAv || G.page != 0 || G.overlayMode || !cfg.onboarded) return;
@@ -1062,11 +1142,11 @@ static void startFriends() {
     }).detach();
 }
 static void startLogin() {
-    std::string nick = cfg.nick;
+    std::string nick = cfg.nick, key = cfg.apiKey;
     if (nick.empty()) return;
     G.loginState = 1; G.loginErr.clear();
     model3dState = 1;
-    std::thread([nick] {
+    std::thread([nick, key] {
         long long id = 0;
         try {
             if (!userId(nick, id)) { std::lock_guard<std::mutex> l(A.m); A.loginFail = true; model3dState = 0; return; }
@@ -1084,9 +1164,15 @@ static void startLogin() {
             }
             auto fr = fetchFriendsList(id);
             { std::lock_guard<std::mutex> l(A.m); A.fr = std::move(fr); A.frReady = true; }
-            Model m;
-            if (fetchModel(id, m)) { std::lock_guard<std::mutex> l(A.m); A.model = std::move(m); A.modelReady = true; model3dState = 2; }
-            else model3dState = 3;
+            { Model b = blockyModel(fetchBodyColors(id)); std::lock_guard<std::mutex> l(A.m); A.model = std::move(b); A.modelReady = true; }
+            if (!key.empty()) {
+                Model m; std::string why;
+                bool ok = fetchModel(id, m, key, why);
+                std::lock_guard<std::mutex> l(A.m);
+                if (ok) { A.model = std::move(m); A.modelReady = true; A.skinMsg = "ok"; }
+                else A.skinMsg = why.empty() ? "3D-модель не загрузилась" : why;
+            }
+            model3dState = 2;
         } catch (...) { model3dState = 3; }
     }).detach();
 }
@@ -1128,6 +1214,7 @@ static void pollAsync() {
     }
     if (A.setsReady) { G.sets = A.sets; A.setsReady = false; }
     if (A.modelReady) { buildGpuModel(A.model); A.model = Model(); A.modelReady = false; }
+    if (!A.skinMsg.empty()) { G.skinMsg = A.skinMsg == "ok" ? "" : A.skinMsg; A.skinMsg.clear(); }
     if (A.loginOk) { A.loginOk = false; cfg.onboarded = true; cfgDirty = true; G.loginState = 0; }
     if (A.loginFail) { A.loginFail = false; G.loginState = 2; G.loginErr = "Игрок не найден или нет интернета. Проверь ник."; }
 }
@@ -1180,6 +1267,52 @@ static std::string setSoundMod(const std::string& path) {
     return writeFile(d / "ouch.ogg", readFile(P(path))) ? "Звук смерти добавлен в Mods. Нажми «Применить моды»" : "Не удалось скопировать звук";
 }
 
+// ===================== готовые небеса =====================
+struct SkyP { const char* name; unsigned top, mid, hor, bot; int stars; unsigned disc; };
+static const SkyP SKYP[5] = {{"Звёздная ночь", 0x02030c, 0x0b1440, 0x2a3f7a, 0x05060d, 900, 0xe8ecff},
+                             {"Закат", 0x1b1b52, 0xc0487a, 0xffa04d, 0x2a1220, 60, 0xffe0a0},
+                             {"Розовый рассвет", 0x6c8cff, 0xd9a0ff, 0xffc3d8, 0x6a4a6a, 0, 0xfff4e0},
+                             {"Фиолетовый космос", 0x0a0020, 0x32106a, 0x8b3cf0, 0x0c0420, 1400, 0xc9a0ff},
+                             {"Ясный день", 0x1e6fe0, 0x5fa8ff, 0xcfe8ff, 0x8aa0b8, 0, 0xffffff}};
+static void makeSkies() {
+    const int N = 512;
+    CLSID png;
+    if (!getEncoder(L"image/png", &png)) return;
+    for (const SkyP& k : SKYP) {
+        std::error_code ec;
+        fs::path d = SKIES / P(k.name);
+        if (fs::exists(d / "up.png", ec)) continue;
+        fs::create_directories(d, ec);
+        std::mt19937 r((unsigned)strlen(k.name) * 7919u);
+        for (int face = 0; face < 6; face++) {
+            std::vector<uint32_t> px((size_t)N * N);
+            for (int y = 0; y < N; y++)
+                for (int x = 0; x < N; x++) {
+                    float u = (x + .5f) / N * 2 - 1, v = (y + .5f) / N * 2 - 1;
+                    float len = std::sqrt(u * u + v * v + 1);
+                    float e = face == 5 ? 1 / len : face == 1 ? -1 / len : -v / len;  // высота над горизонтом: стыки без швов
+                    unsigned c = e >= 0 ? (e < .25f ? MIX(k.hor, k.mid, e / .25f) : MIX(k.mid, k.top, (e - .25f) / .75f))
+                                        : MIX(k.hor, k.bot, std::min(1.f, -e * 3));
+                    if (face == 2) {
+                        float dx = u - .3f, dy = v + .45f, q = std::sqrt(dx * dx + dy * dy);
+                        if (q < .09f) c = k.disc; else if (q < .4f) c = MIX(c, k.disc, (.4f - q) * (.4f - q) * 4);
+                    }
+                    px[(size_t)y * N + x] = 0xff000000u | c;
+                }
+            int stars = face == 1 ? 0 : k.stars / 5;
+            for (int i = 0; i < stars; i++) {
+                int x = 1 + (int)(r() % (N - 2)), y = 1 + (int)(r() % (face == 5 ? N - 2 : N / 2 - 2));
+                unsigned b = 140 + r() % 115;
+                uint32_t col = 0xff000000u | (b << 16) | (b << 8) | 255;
+                px[(size_t)y * N + x] = col;
+                if (r() % 8 == 0) { px[(size_t)y * N + x + 1] = col; px[(size_t)(y + 1) * N + x] = col; }
+            }
+            Gdiplus::Bitmap b(N, N, N * 4, PixelFormat32bppARGB, (BYTE*)px.data());
+            b.Save((d / (std::string(FACES[face]) + ".png")).wstring().c_str(), &png, nullptr);
+        }
+    }
+}
+
 // ===================== сцена, частицы =====================
 struct Part { float x, y, vx, vy, s, ph; };
 static std::vector<Part> parts;
@@ -1214,34 +1347,61 @@ static void drawParts(ImDrawList* dl, ImVec2 o, ImVec2 a, float dt) {
         else { dl->AddCircleFilled(c, p.s * 3, C(ACa(), .05f + .05f * tw)); dl->AddCircleFilled(c, p.s, C(ACa(), .35f + .5f * tw)); }
     }
 }
+// Зимняя комната: окна с выбранным небом, гирлянда, ёлка, снег
+static void drawWindow(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    dl->AddRectFilled({a.x - 14, a.y - 14}, {b.x + 14, b.y + 14}, C(0x3a2a4a), 10);
+    float w = b.x - a.x, h = b.y - a.y;
+    if (G.bg.srv) {
+        float uw = std::min(1.f, w / h), uh = std::min(1.f, h / w);
+        dl->AddImage(TID(G.bg), a, b, {(1 - uw) / 2, (1 - uh) / 2}, {(1 + uw) / 2, (1 + uh) / 2}, C(0xffffff));
+    } else {
+        dl->AddRectFilledMultiColor(a, b, C(0x0b1440), C(0x0b1440), C(0x4c63b8), C(0x4c63b8));
+        dl->AddCircleFilled({a.x + w * .68f, a.y + h * .24f}, w * .17f, C(0xe8ecff));
+        dl->AddTriangleFilled({a.x, b.y}, {a.x + w * .32f, a.y + h * .55f}, {a.x + w * .66f, b.y}, C(0xaab8e8));
+        dl->AddTriangleFilled({a.x + w * .3f, b.y}, {a.x + w * .72f, a.y + h * .65f}, {b.x, b.y}, C(0x8496d0));
+    }
+    dl->AddRectFilled({a.x + w / 2 - 5, a.y}, {a.x + w / 2 + 5, b.y}, C(0x3a2a4a));
+    dl->AddRectFilled({a.x, a.y + h * .48f}, {b.x, a.y + h * .48f + 10}, C(0x3a2a4a));
+    dl->AddRectFilled({a.x - 26, b.y + 8}, {b.x + 26, b.y + 24}, C(0x56406a), 6);
+    dl->AddRectFilled({a.x - 26, b.y + 4}, {b.x + 26, b.y + 12}, C(0xf4f7ff), 6);
+}
 static void drawScene(ImDrawList* dl, ImVec2 o, ImVec2 a, float dt) {
     ImVec2 br{o.x + a.x, o.y + a.y};
-    if (G.bg.srv) {
-        float k = std::max(a.x / G.bg.w, a.y / G.bg.h);
-        float uw = a.x / (G.bg.w * k), uh = a.y / (G.bg.h * k);
-        dl->AddImage(TID(G.bg), o, br, {(1 - uw) / 2, (1 - uh) / 2}, {(1 + uw) / 2, (1 + uh) / 2}, C(0xffffff));
-        dl->AddRectFilledMultiColor(o, br, C(0x000000, .25f), C(0x000000, .25f), C(0x000000, .75f), C(0x000000, .75f));
-    } else {
-        unsigned top = 0x070a18, mid = MIX(0x0b0d17, ACa(), .28f), bot = MIX(0x0b0d17, ACa(), .12f);
-        dl->AddRectFilledMultiColor(o, {br.x, o.y + a.y * .6f}, C(top), C(top), C(mid), C(mid));
-        dl->AddRectFilledMultiColor({o.x, o.y + a.y * .6f}, br, C(mid), C(mid), C(bot), C(bot));
-        static std::vector<Part> stars;
-        if (stars.empty()) for (int i = 0; i < 160; i++) stars.push_back({rnd(0, 1), rnd(0, .62f), 0, 0, rnd(.7f, 1.8f), rnd(0, 6.28f)});
-        float t = (float)ImGui::GetTime();
-        for (auto& s : stars) dl->AddCircleFilled({o.x + s.x * a.x, o.y + s.y * a.y}, s.s, C(0xffffff, .25f + .5f * (.5f + .5f * std::sin(t * 1.5f + s.ph))));
-        ImVec2 moon{o.x + a.x * .78f, o.y + a.y * .2f};
-        for (int i = 4; i >= 1; i--) dl->AddCircleFilled(moon, 40 + i * 18, C(0xcfd8ff, .03f));
-        dl->AddCircleFilled(moon, 40, C(0xe6ebff, .95f));
-        dl->AddCircleFilled({moon.x - 12, moon.y - 8}, 9, C(0xcfd6f5, .8f));
-        dl->AddCircleFilled({moon.x + 14, moon.y + 12}, 6, C(0xcfd6f5, .8f));
-        for (int layer = 0; layer < 3; layer++) {
-            float base = a.y * (.7f + layer * .09f), amp = 70 - layer * 18;
-            unsigned col = MIX(0x0b0d17, ACa(), .10f + layer * .08f);
-            for (float x = 0; x < a.x; x += 8) {
-                float h = base - amp * (.5f + .5f * std::sin(x * .006f + layer * 2.1f)) - amp * .5f * std::sin(x * .017f + layer) - 20 * std::sin(x * .041f + layer * 3);
-                dl->AddRectFilled({o.x + x, o.y + h}, {o.x + x + 9, br.y}, C(col));
-            }
+    float fy = o.y + a.y * .7f, t = (float)ImGui::GetTime();
+    dl->AddRectFilledMultiColor(o, {br.x, fy}, C(0x120f26), C(0x120f26), C(MIX(0x241c46, ACa(), .12f)), C(MIX(0x241c46, ACa(), .12f)));
+    for (float x = o.x + 40; x < br.x; x += 80) dl->AddRectFilled({x, o.y}, {x + 34, fy}, C(0xffffff, .018f));
+    drawWindow(dl, {o.x + a.x * .2f, o.y + a.y * .15f}, {o.x + a.x * .34f, o.y + a.y * .55f});
+    drawWindow(dl, {o.x + a.x * .66f, o.y + a.y * .15f}, {o.x + a.x * .8f, o.y + a.y * .55f});
+    dl->AddRectFilledMultiColor({o.x, fy}, br, C(0x3a2538), C(0x3a2538), C(0x120b18), C(0x120b18));
+    dl->AddRectFilled({o.x, fy - 8}, {br.x, fy}, C(0x56406a));
+    for (int i = -12; i <= 12; i++) dl->AddLine({o.x + a.x / 2 + i * a.x * .045f, fy}, {o.x + a.x / 2 + i * a.x * .11f, br.y}, C(0x000000, .25f), 2);
+    // свет на персонажа
+    dl->AddQuadFilled({o.x + a.x * .46f, o.y}, {o.x + a.x * .54f, o.y}, {o.x + a.x * .63f, fy + 40}, {o.x + a.x * .37f, fy + 40}, C(0xfff2d0, .045f));
+    // ёлка и подарки
+    float tx = o.x + a.x * .27f, ty = fy + a.y * .06f, k = a.y / 900.f;
+    dl->AddRectFilled({tx - 9 * k, ty - 20 * k}, {tx + 9 * k, ty + 10 * k}, C(0x5a3820));
+    for (int i = 0; i < 3; i++) {
+        float w = (90 - i * 22) * k, y = ty - (16 + i * 52) * k;
+        dl->AddTriangleFilled({tx - w, y}, {tx + w, y}, {tx, y - 90 * k}, C(MIX(0x14532d, 0x22c55e, i * .2f)));
+        for (int l = 0; l < 4; l++) {
+            unsigned lc[4] = {0xfacc15, 0xef4444, 0x38bdf8, 0xf472b6};
+            dl->AddCircleFilled({tx - w * .6f + l * w * .4f, y - 14 * k - (l % 2) * 10 * k}, 4.5f * k, C(lc[(l + i) % 4], .55f + .45f * std::sin(t * 3 + l + i)));
         }
+    }
+    dl->AddRectFilled({tx + 50 * k, ty - 28 * k}, {tx + 100 * k, ty + 16 * k}, C(0xdc2626), 4);
+    dl->AddRectFilled({tx + 71 * k, ty - 28 * k}, {tx + 79 * k, ty + 16 * k}, C(0xfacc15));
+    dl->AddRectFilled({tx + 108 * k, ty - 8 * k}, {tx + 142 * k, ty + 18 * k}, C(0x2563eb), 4);
+    // гирлянда
+    ImVec2 prev{o.x, o.y + 4};
+    for (int i = 1; i <= 60; i++) {
+        float f = i / 60.f, sag = std::fabs(std::sin(f * PI_F * 5)) * 26;
+        ImVec2 p{o.x + f * a.x, o.y + 4 + sag};
+        dl->AddLine(prev, p, C(0x2a2440), 2);
+        unsigned lc[4] = {0xfacc15, 0xef4444, 0x22c55e, 0x38bdf8};
+        float gl = cfg.anim ? .6f + .4f * std::sin(t * 3 + i) : 1.f;
+        dl->AddCircleFilled({p.x, p.y + 8}, 13, C(lc[i % 4], .10f * gl));
+        dl->AddCircleFilled({p.x, p.y + 8}, 5, C(lc[i % 4], gl));
+        prev = p;
     }
     drawParts(dl, o, a, dt);
 }
@@ -1290,12 +1450,8 @@ static void icon(ImDrawList* dl, int k, ImVec2 c, float s, ImU32 col, ImU32 hole
             dl->AddTriangleFilled({c.x - s * .35f, c.y - s * .5f}, {c.x - s * .35f, c.y + s * .5f}, {c.x + s * .5f, c.y}, col); break;
     }
 }
-struct SideDef { const char* key; const char* label; unsigned col; int icon; };
-static const SideDef SIDE[] = {{"shop", "Магазин", 0xe11d48, 0}, {"skin", "Мой скин", 0x2563eb, 1}, {"sky", "Небо", 0x7c3aed, 2},
-                               {"opt", "Оптимизация", 0x16a34a, 3}, {"vis", "Визуалы в игре", 0xea580c, 4},
-                               {"folder", "Папка Roblox", 0x475569, 5}, {"settings", "Настройки", 0x334155, 6}};
 static const char* TNAME[2] = {"Roblox Player", "Roblox Studio"};
-static const unsigned TCOL[2] = {0x16a34a, 0x2563eb};
+static const unsigned TCOL[2] = {0x2563eb, 0x0ea5e9};
 
 static void dragHandle(const char* key, ImVec2 tl, ImVec2 sz, ImVec2 o, ImVec2 area) {
     static ImVec2 grab;
@@ -1321,169 +1477,209 @@ static ImVec2 itemTL(const char* key, ImVec2 o, ImVec2 area, ImVec2 sz) {
 static void goPage(int p) { G.page = p; G.fade = 0; G.edit = false; }
 
 // ===================== главная =====================
+struct Btn3D { bool clicked; float off; };
+static Btn3D btn3d(ImDrawList* dl, const char* id, ImVec2 p, ImVec2 s, unsigned col, bool live = true) {
+    Hit h{false, 0};
+    bool held = false;
+    if (live) { h = hit(id, p, s); held = ImGui::IsItemActive(); }
+    float off = held ? 5.f : -3.f * h.hv;
+    dl->AddRectFilled({p.x + 4, p.y + 12}, {p.x + s.x + 4, p.y + s.y + 10}, C(0x000000, .35f), 10);
+    dl->AddRectFilled({p.x, p.y + 7}, {p.x + s.x, p.y + s.y + 7}, C(MIX(col, 0x000000, .45f)), 10);
+    ImVec2 a{p.x, p.y + off}, b{p.x + s.x, p.y + s.y + off};
+    dl->AddRectFilled(a, b, C(MIX(col, 0xffffff, .14f * h.hv)), 10);
+    dl->AddRect({a.x + 3, a.y + 3}, {b.x - 3, b.y - 3}, C(0xffffff, .18f), 8, 0, 2);
+    return {h.clicked, off};
+}
+struct CardDef { const char* key; const char* title; const char* sub; unsigned col; int page; };
+static const CardDef CARDS[5] = {{"skin", "Мой скин", "3D и образ", 0x2563eb, -1}, {"sky", "Небо", "в любой игре", 0x7c3aed, 1},
+                                 {"opt", "Оптимизация", "больше FPS", 0x16a34a, 2}, {"vis", "Визуалы", "курсор, звуки, моды", 0xea580c, 3},
+                                 {"shop", "Магазин", "каталог Roblox", 0xdc2657, -2}};
+static void cardArt(ImDrawList* dl, int i, ImVec2 a, ImVec2 b, float k) {
+    ImVec2 c{b.x - 52 * k, a.y + 48 * k};
+    float t = (float)ImGui::GetTime();
+    switch (i) {
+        case 0:
+            dl->AddRectFilled({c.x - 16 * k, c.y - 36 * k}, {c.x + 16 * k, c.y - 8 * k}, C(0xf5cd30), 7 * k);
+            dl->AddRectFilled({c.x - 24 * k, c.y - 6 * k}, {c.x + 24 * k, c.y + 40 * k}, C(0x0b1f55), 4);
+            dl->AddRectFilled({c.x - 40 * k, c.y - 6 * k}, {c.x - 26 * k, c.y + 34 * k}, C(0xf5cd30), 4);
+            dl->AddRectFilled({c.x + 26 * k, c.y - 6 * k}, {c.x + 40 * k, c.y + 34 * k}, C(0xf5cd30), 4);
+            break;
+        case 1:
+            if (G.bg.srv) dl->AddImageRounded(TID(G.bg), {c.x - 40 * k, c.y - 36 * k}, {c.x + 40 * k, c.y + 36 * k}, {0, 0}, {1, 1}, C(0xffffff), 10);
+            else {
+                dl->AddCircleFilled({c.x + 8 * k, c.y - 6 * k}, 24 * k, C(0xfff6c8));
+                for (int n = 0; n < 3; n++) dl->AddCircleFilled({c.x - (26 - n * 20) * k, c.y + 18 * k}, (16 + (n == 1) * 6) * k, C(0xffffff, .95f));
+            }
+            break;
+        case 2:
+            for (int n = 0; n <= 10; n++) { float an = PI_F * (1 + n / 10.f); dl->AddLine({c.x + std::cos(an) * 30 * k, c.y + 14 * k + std::sin(an) * 30 * k}, {c.x + std::cos(an) * 42 * k, c.y + 14 * k + std::sin(an) * 42 * k}, C(0xffffff, .5f + .05f * n), 4 * k); }
+            { float an = PI_F * (1.75f + .06f * std::sin(t * 5)); dl->AddLine({c.x, c.y + 14 * k}, {c.x + std::cos(an) * 34 * k, c.y + 14 * k + std::sin(an) * 34 * k}, C(0xfacc15), 5 * k); }
+            dl->AddCircleFilled({c.x, c.y + 14 * k}, 7 * k, C(0xffffff));
+            break;
+        case 3:
+            for (int n = 0; n < 3; n++) {
+                ImVec2 q{c.x + (n - 1) * 26 * k, c.y + (n == 1 ? -14 : 14) * k};
+                float r = (14 + 6 * std::sin(t * 3 + n * 2)) * k;
+                dl->AddQuadFilled({q.x, q.y - r}, {q.x + r * .25f, q.y}, {q.x, q.y + r}, {q.x - r * .25f, q.y}, C(0xffffff));
+                dl->AddQuadFilled({q.x - r, q.y}, {q.x, q.y - r * .25f}, {q.x + r, q.y}, {q.x, q.y + r * .25f}, C(0xffffff));
+            }
+            break;
+        default: icon(dl, 0, c, 46 * k, C(0xffffff, .95f), C(0));
+    }
+}
 static void drawHome(ImVec2 o, ImVec2 area, float dt) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGuiIO& io = ImGui::GetIO();
     drawScene(dl, o, area, dt);
     float t = (float)ImGui::GetTime();
+    float k = std::clamp(std::min(area.x / 1650.f, area.y / 900.f), .6f, 1.35f);
 
-    // 3D-скин по центру
-    float ah = area.y * .58f, aw = ah * RTW / RTH;
-    ImVec2 atl{o.x + area.x / 2 - aw / 2, o.y + area.y * .05f};
-    ImVec2 abr{atl.x + aw, atl.y + ah};
+    // персонаж на подиуме
+    float ah = area.y * .66f, aw = ah * RTW / RTH;
+    ImVec2 atl{o.x + area.x / 2 - aw / 2, o.y + area.y * .09f}, abr{atl.x + aw, atl.y + ah};
+    ImVec2 ped{o.x + area.x / 2, atl.y + ah * .925f};
     float pulse = .5f + .5f * std::sin(t * 2);
+    dl->AddEllipseFilled({ped.x, ped.y + 22 * k}, {aw * .5f, 36 * k}, C(0x1a1230), 0, 64);
+    dl->AddRectFilled({ped.x - aw * .5f, ped.y}, {ped.x + aw * .5f, ped.y + 22 * k}, C(0x1a1230));
+    dl->AddEllipseFilled(ped, {aw * .5f, 36 * k}, C(0x4a3a72), 0, 64);
     if (cfg.ring) {
-        ImVec2 ec{o.x + area.x / 2, abr.y - 6};
-        dl->AddEllipse(ec, {aw * .62f, 20}, C(ACa(), .25f + .5f * pulse), 0, 64, 2);
-        dl->AddEllipse(ec, {aw * .48f, 14}, C(ACa(), .2f + .4f * pulse), 0, 64, 2);
-        dl->AddEllipseFilled(ec, {aw * .6f, 18}, C(ACa(), .06f + .06f * pulse));
+        dl->AddEllipse(ped, {aw * .44f, 30 * k}, C(ACa(), .45f + .5f * pulse), 0, 64, 3);
+        dl->AddEllipse(ped, {aw * .32f, 21 * k}, C(ACa(), .25f + .4f * pulse), 0, 64, 2);
     }
-    if (G.gm.ready) {
+    if (G.center.srv) {
+        float q = std::min(aw / G.center.w, ah / G.center.h);
+        ImVec2 h{G.center.w * q / 2, G.center.h * q / 2}, c{(atl.x + abr.x) / 2, (atl.y + abr.y) / 2};
+        dl->AddImage(TID(G.center), {c.x - h.x, c.y - h.y}, {c.x + h.x, c.y + h.y}, {0, 0}, {1, 1}, C(0xffffff));
+    } else if (G.gm.ready) {
         dl->AddImage(TID(rtSrv), atl, abr, {0, 0}, {1, 1}, C(0xffffff));
-    } else {
-        const Tex& tx = G.center.srv ? G.center : G.avatar;
-        if (tx.srv) {
-            float k = std::min(aw / tx.w, ah / tx.h);
-            ImVec2 hs{tx.w * k / 2, tx.h * k / 2}, c{(atl.x + abr.x) / 2, (atl.y + abr.y) / 2};
-            dl->AddImage(TID(tx), {c.x - hs.x, c.y - hs.y}, {c.x + hs.x, c.y + hs.y}, {0, 0}, {1, 1}, C(0xffffff));
-        } else {
-            unsigned sc = MIX(PANEL2, ACa(), .5f);
-            ImVec2 c{(atl.x + abr.x) / 2, (atl.y + abr.y) / 2};
-            dl->AddCircleFilled({c.x, c.y - ah * .22f}, ah * .09f, C(sc));
-            dl->AddRectFilled({c.x - ah * .14f, c.y - ah * .1f}, {c.x + ah * .14f, c.y + ah * .25f}, C(sc), ah * .06f);
+        if (!G.edit) {
+            ImGui::SetCursorScreenPos(atl);
+            ImGui::InvisibleButton("avatar3d", {aw, ah * .9f});
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (ImGui::IsItemActive()) { G.yaw += io.MouseDelta.x * .012f; G.pitch = std::clamp(G.pitch + io.MouseDelta.y * .006f, -.5f, .5f); G.lastDrag = ImGui::GetTime(); }
+            else if (cfg.autoRotate && ImGui::GetTime() - G.lastDrag > 2.5) G.yaw += dt * .5f;
+            if (ImGui::IsItemHovered() && io.MouseWheel != 0) G.zoom = std::clamp(G.zoom - io.MouseWheel * .06f, .6f, 1.6f);
         }
-        if (model3dState == 1) textCenter(dl, fReg, 15, {(atl.x + abr.x) / 2, abr.y + 4}, C(MUTED), "Загружаю 3D-скин...");
-        else if (model3dState == 3) textCenter(dl, fReg, 15, {(atl.x + abr.x) / 2, abr.y + 4}, C(MUTED), "3D-скин не загрузился, показываю картинку");
     }
-    if (G.gm.ready && !G.edit) {
-        ImGui::SetCursorScreenPos(atl);
-        ImGui::InvisibleButton("avatar3d", {aw, ah});
-        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        if (ImGui::IsItemActive()) { G.yaw += io.MouseDelta.x * .012f; G.pitch = std::clamp(G.pitch + io.MouseDelta.y * .006f, -.5f, .5f); G.lastDrag = ImGui::GetTime(); }
-        else if (cfg.autoRotate && ImGui::GetTime() - G.lastDrag > 2.5) G.yaw += dt * .45f;
-        if (ImGui::IsItemHovered() && io.MouseWheel != 0) G.zoom = std::clamp(G.zoom - io.MouseWheel * .06f, .6f, 1.6f);
-        if (ImGui::GetTime() - G.lastDrag > 600) textCenter(dl, fSmall, 13, {(atl.x + abr.x) / 2, abr.y + 4}, C(MUTED, .8f), "Тяни мышью, чтобы покрутить");
+    // подпись под подиумом
+    {
+        std::string cap = model3dState == 1 ? "Загружаю твой скин..." : "Тяни мышью, чтобы покрутить";
+        if (model3dState != 1 && !G.gm.real && !G.center.srv) cap = !G.skinMsg.empty() ? G.skinMsg : "Упрощённая фигурка. Нажми сюда, чтобы включить точный скин";
+        ImVec2 sz = textSize(fSmall, 15, cap.c_str()), p{ped.x - sz.x / 2 - 14, ped.y + 46 * k};
+        Hit h{false, 0};
+        if (!G.gm.real && !G.edit) h = hit("skinhint", p, {sz.x + 28, 26});
+        dl->AddRectFilled(p, {p.x + sz.x + 28, p.y + 26}, C(0x000000, .45f + .2f * h.hv), 13);
+        textAt(dl, fSmall, 15, {p.x + 14, p.y + 4}, C(TXT), cap.c_str());
+        if (h.clicked) goPage(4);
     }
 
-    // профиль справа сверху
+    // шапка
+    dl->AddRectFilledMultiColor(o, {o.x + area.x, o.y + 110}, C(0x000000, .55f), C(0x000000, .55f), C(0x000000, 0), C(0x000000, 0));
+    dl->AddRectFilled({o.x + 24, o.y + 40}, {o.x + 66, o.y + 82}, C(ACb()), 10);
+    dl->AddRectFilled({o.x + 39, o.y + 55}, {o.x + 51, o.y + 67}, C(0xffffff), 2);
+    textAt(dl, fBig, 34, {o.x + 78, o.y + 40}, C(0xffffff), "RBX LAUNCHER");
     {
-        ImVec2 sz{300, 58}, tl{o.x + area.x - sz.x - 12, o.y + 12};
-        dl->AddRectFilled(tl, {tl.x + sz.x, tl.y + sz.y}, C(PANEL, .85f), 16);
-        if (G.avatar.srv) dl->AddImageRounded(TID(G.avatar), {tl.x + 8, tl.y + 8}, {tl.x + 50, tl.y + 50}, {.2f, 0}, {.8f, .4f}, C(0xffffff), 12);
-        else dl->AddRectFilled({tl.x + 8, tl.y + 8}, {tl.x + 50, tl.y + 50}, C(MIX(PANEL2, ACa(), .5f)), 12);
-        textAt(dl, fBold, 18, {tl.x + 60, tl.y + 8}, C(TXT), cfg.nick[0] ? cfg.nick : "Гость");
-        std::string st = G.player.empty() ? "Roblox не найден" : "Roblox найден";
-        textAt(dl, fSmall, 13, {tl.x + 60, tl.y + 32}, C(G.player.empty() ? 0xf87171 : 0x4ade80), st.c_str());
-        Hit g = hit("gear", {tl.x + sz.x - 48, tl.y + 9}, {40, 40});
-        dl->AddRectFilled({tl.x + sz.x - 48, tl.y + 9}, {tl.x + sz.x - 8, tl.y + 49}, C(MIX(PANEL2, ACa(), .4f * g.hv)), 12);
-        icon(dl, 6, {tl.x + sz.x - 28, tl.y + 29}, 15, C(TXT), C(PANEL2));
-        if (g.clicked) goPage(4);
-        // кнопки раскладки слева от профиля
-        ImVec2 eb{tl.x - 140, tl.y + 12};
-        Hit h = hit("editbtn", eb, {130, 34});
-        dl->AddRectFilled(eb, {eb.x + 130, eb.y + 34}, C(G.edit ? ACb() : MIX(PANEL2, ACa(), .35f * h.hv), .9f), 17);
-        textCenter(dl, fBold, 15, {eb.x + 65, eb.y + 17}, C(0xffffff), G.edit ? "Готово" : "Раскладка");
-        if (h.clicked) { G.edit = !G.edit; if (!G.edit) { cfgDirty = true; say("Раскладка сохранена"); } }
+        float x = o.x + area.x - 24;
+        const char* ids[2] = {"gear", "folder"};
+        for (int i = 0; i < 2; i++) {
+            x -= 58;
+            Btn3D b = btn3d(dl, ids[i], {x, o.y + 36}, {52, 52}, PANEL2);
+            icon(dl, i == 0 ? 6 : 5, {x + 26, o.y + 62 + b.off}, 24, C(TXT), C(PANEL2));
+            if (b.clicked) { if (i == 0) goPage(4); else if (!G.player.empty()) shellOpen(S(G.player)); else say("Roblox не найден"); }
+            x -= 6;
+        }
+        x -= 270;
+        dl->AddRectFilled({x, o.y + 36}, {x + 262, o.y + 88}, C(PANEL, .92f), 12);
+        if (G.avatar.srv) dl->AddImageRounded(TID(G.avatar), {x + 6, o.y + 40}, {x + 50, o.y + 84}, {.22f, .02f}, {.78f, .42f}, C(0xffffff), 10);
+        else dl->AddRectFilled({x + 6, o.y + 40}, {x + 50, o.y + 84}, C(MIX(PANEL2, ACa(), .5f)), 10);
+        textAt(dl, fBold, 20, {x + 60, o.y + 40}, C(TXT), cfg.nick[0] ? cfg.nick : "Гость");
+        textAt(dl, fSmall, 14, {x + 60, o.y + 66}, C(G.player.empty() ? 0xf87171 : 0x4ade80), G.player.empty() ? "Roblox не найден" : "Roblox найден");
+        x -= 150;
+        Btn3D e = btn3d(dl, "editbtn", {x, o.y + 40}, {138, 42}, G.edit ? 0x16a34a : PANEL2);
+        textCenter(dl, fBold, 17, {x + 69, o.y + 61 + e.off}, C(0xffffff), G.edit ? "Готово" : "Раскладка");
+        if (e.clicked) { G.edit = !G.edit; if (!G.edit) { cfgDirty = true; say("Раскладка сохранена"); } }
         if (G.edit) {
-            ImVec2 rb{eb.x - 110, eb.y};
-            Hit r = hit("resetbtn", rb, {100, 34});
-            dl->AddRectFilled(rb, {rb.x + 100, rb.y + 34}, C(MIX(PANEL2, ACa(), .35f * r.hv), .9f), 17);
-            textCenter(dl, fBold, 15, {rb.x + 50, rb.y + 17}, C(0xffffff), "Сброс");
+            x -= 114;
+            Btn3D r = btn3d(dl, "resetbtn", {x, o.y + 40}, {102, 42}, PANEL2);
+            textCenter(dl, fBold, 17, {x + 51, o.y + 61 + r.off}, C(0xffffff), "Сброс");
             if (r.clicked) { cfg.layout = defLayout(); cfgDirty = true; }
         }
     }
-    textAt(dl, fBig, 28, {o.x + 24, o.y + 12}, C(TXT), "RBX LAUNCHER");
-    if (G.edit) textCenter(dl, fBold, 18, {o.x + area.x / 2, o.y + 18}, C(ACa()), "Режим раскладки: перетаскивай блоки мышью");
 
-    // боковые карточки
-    for (auto& d : SIDE) {
-        ImVec2 sz{150, 84}, tl = itemTL(d.key, o, area, sz);
-        float lift = 0;
-        Hit h{false, 0};
-        if (G.edit) dragHandle(d.key, tl, sz, o, area);
-        else {
-            h = hit(d.key, tl, sz); lift = -3 * h.hv;
-            if (h.clicked) {
-                std::string k = d.key;
-                if (k == "shop") shellOpen("https://www.roblox.com/catalog");
-                else if (k == "skin") shellOpen("https://www.roblox.com/my/avatar");
-                else if (k == "sky") goPage(1);
-                else if (k == "opt") goPage(2);
-                else if (k == "vis") goPage(3);
-                else if (k == "settings") goPage(4);
-                else if (k == "folder") { if (!G.player.empty()) shellOpen(S(G.player)); else say("Roblox не найден"); }
-            }
+    // крупные карточки слева
+    for (int i = 0; i < 5; i++) {
+        const CardDef& d = CARDS[i];
+        ImVec2 sz{260 * k, 122 * k}, tl = itemTL(d.key, o, area, sz);
+        Btn3D b = btn3d(dl, d.key, tl, sz, d.col, !G.edit);
+        ImVec2 a{tl.x, tl.y + b.off}, br{tl.x + sz.x, tl.y + sz.y + b.off};
+        dl->PushClipRect(a, br, true);
+        for (int n = 0; n < 6; n++) dl->AddTriangleFilled({br.x - 52 * k, a.y + 48 * k},
+                {br.x - 52 * k + std::cos(n * 1.047f + t * .2f) * 260, a.y + 48 * k + std::sin(n * 1.047f + t * .2f) * 260},
+                {br.x - 52 * k + std::cos(n * 1.047f + .4f + t * .2f) * 260, a.y + 48 * k + std::sin(n * 1.047f + .4f + t * .2f) * 260}, C(0xffffff, .07f));
+        cardArt(dl, i, a, br, k);
+        dl->AddRectFilled({a.x, br.y - 46 * k}, br, C(0x000000, .42f), 10, ImDrawFlags_RoundCornersBottom);
+        textAt(dl, fBold, 22 * k, {a.x + 14, br.y - 45 * k}, C(0xffffff), d.title);
+        textAt(dl, fSmall, 14 * k, {a.x + 14, br.y - 21 * k}, C(0xffffff, .75f), d.sub);
+        dl->PopClipRect();
+        if (b.clicked) {
+            if (d.page >= 0) goPage(d.page);
+            else shellOpen(d.page == -1 ? "https://www.roblox.com/my/avatar" : "https://www.roblox.com/catalog");
         }
-        ImVec2 a{tl.x, tl.y + lift}, b{tl.x + sz.x, tl.y + sz.y + lift};
-        unsigned col = MIX(d.col, 0xffffff, .18f * h.hv);
-        dl->AddRectFilled({a.x, a.y + 5}, {b.x, b.y + 5}, C(0x000000, .35f), 14);
-        dl->AddRectFilled(a, b, C(col), 14);
-        dl->AddRectFilled(a, {b.x, a.y + sz.y * .45f}, C(0xffffff, .08f), 14, ImDrawFlags_RoundCornersTop);
-        icon(dl, d.icon, {a.x + sz.x / 2, a.y + 31}, 21, C(0xffffff, .95f), C(col));
-        textCenter(dl, fBold, 15, {a.x + sz.x / 2, a.y + 65}, C(0xffffff), d.label);
+        if (G.edit) dragHandle(d.key, tl, sz, o, area);
     }
 
-    // панель запуска
+    // нижняя панель: выбор и запуск
     {
-        ImVec2 sz{660, 96}, tl = itemTL("bar", o, area, sz);
-        if (G.edit) dragHandle("bar", tl, sz, o, area);
-        dl->AddRectFilled(tl, {tl.x + sz.x, tl.y + sz.y}, C(PANEL, .92f), 18);
-        ImVec2 tp{tl.x + 10, tl.y + 10}, ts{420, 76};
-        unsigned tc = TCOL[cfg.target];
-        Hit h1{false, 0}, h2{false, 0};
-        if (!G.edit) h1 = hit("targetcard", tp, ts);
-        dl->AddRectFilled(tp, {tp.x + ts.x, tp.y + ts.y}, C(MIX(tc, 0xffffff, .15f * h1.hv)), 14);
-        float tx0 = 16;
+        ImVec2 sz{760 * k, 108 * k}, tl = itemTL("bar", o, area, sz);
+        dl->AddRectFilled({tl.x - 12, tl.y - 12}, {tl.x + sz.x + 12, tl.y + sz.y + 18}, C(0x0b0d17, .85f), 16);
+        ImVec2 ts{480 * k, sz.y};
+        Btn3D c = btn3d(dl, "targetcard", tl, ts, TCOL[cfg.target], !G.edit);
+        float y = tl.y + c.off;
+        dl->AddRectFilled({tl.x + 10, y + 10}, {tl.x + 98 * k, y + ts.y - 10}, C(0x000000, .25f), 10);
         const Tex& ic = G.icons[cfg.target];
-        if (ic.srv) { dl->AddImage(TID(ic), {tp.x + 10, tp.y + 10}, {tp.x + 66, tp.y + 66}, {0, 0}, {1, 1}, C(0xffffff)); tx0 = 78; }
-        textAt(dl, fSmall, 13, {tp.x + tx0, tp.y + 8}, C(0xffffff, .75f), "СЕГОДНЯ ЗАПУСКАЕМ");
-        textAt(dl, fBig, 26, {tp.x + tx0, tp.y + 24}, C(0xffffff), TNAME[cfg.target]);
-        fs::path v = cfg.target == 0 ? G.player : G.studio;
-        std::string vs = (v.empty() ? std::string("не найдено") : S(v.filename()).substr(0, 22)) + "  ·  Сменить >";
-        textAt(dl, fSmall, 14, {tp.x + tx0, tp.y + 56}, C(0xffffff, .85f), vs.c_str());
-        ImVec2 pp{tl.x + 10 + 420 + 8, tl.y + 10}, ps{sz.x - 10 - 420 - 8 - 10, 76};
-        if (!G.edit) h2 = hit("playbtn", pp, ps);
-        float glow = .5f + .5f * std::sin(t * 3);
-        dl->AddRectFilled({pp.x - 3, pp.y - 3}, {pp.x + ps.x + 3, pp.y + ps.y + 3}, C(ACa(), .12f + .18f * glow), 16);
-        dl->AddRectFilled(pp, {pp.x + ps.x, pp.y + ps.y}, C(MIX(ACb(), ACa(), h2.hv)), 14);
-        icon(dl, 7, {pp.x + 38, pp.y + ps.y / 2}, 22, C(0xffffff), 0);
-        textCenter(dl, fBig, 24, {pp.x + ps.x / 2 + 16, pp.y + ps.y / 2}, C(0xffffff), "ИГРАТЬ");
-        if (h1.clicked) goPage(5);
-        if (h2.clicked) doLaunch();
+        if (ic.srv) dl->AddImage(TID(ic), {tl.x + 18, y + 18}, {tl.x + 90 * k, y + ts.y - 18}, {0, 0}, {1, 1}, C(0xffffff));
+        textAt(dl, fSmall, 14 * k, {tl.x + 114 * k, y + 14 * k}, C(0xffffff, .75f), "СЕГОДНЯ ИГРАЕМ");
+        textAt(dl, fBig, 32 * k, {tl.x + 114 * k, y + 32 * k}, C(0xffffff), TNAME[cfg.target]);
+        textAt(dl, fBold, 16 * k, {tl.x + 114 * k, y + 76 * k}, C(0xffffff, .9f), "Сменить  >");
+        ImVec2 pp{tl.x + ts.x + 12, tl.y}, ps{sz.x - ts.x - 12, sz.y};
+        Btn3D p = btn3d(dl, "playbtn", pp, ps, 0xdc2f3c, !G.edit);
+        icon(dl, 7, {pp.x + 48 * k, pp.y + ps.y / 2 + p.off}, 30 * k, C(0xffffff), 0);
+        textCenter(dl, fBig, 36 * k, {pp.x + ps.x / 2 + 22 * k, pp.y + ps.y / 2 + p.off}, C(0xffffff), "Играть");
+        if (c.clicked) goPage(5);
+        if (p.clicked) doLaunch();
+        if (G.edit) dragHandle("bar", tl, sz, o, area);
     }
 
-    // друзья
+    // друзья справа
     {
-        ImVec2 sz{660, 96}, tl = itemTL("friends", o, area, sz);
-        if (G.edit) dragHandle("friends", tl, sz, o, area);
-        dl->AddRectFilled(tl, {tl.x + sz.x, tl.y + sz.y}, C(PANEL, .92f), 16);
-        textAt(dl, fBold, 16, {tl.x + 16, tl.y + 8}, C(TXT), "Друзья мои");
-        ImVec2 rb{tl.x + sz.x - 40, tl.y + 8};
-        Hit hr{false, 0};
-        if (!G.edit) hr = hit("frrefresh", rb, {28, 24});
-        dl->AddRectFilled(rb, {rb.x + 28, rb.y + 24}, C(MIX(PANEL2, ACa(), .4f * hr.hv)), 8);
-        textCenter(dl, fReg, 16, {rb.x + 14, rb.y + 12}, C(TXT), "R");
-        if (hr.clicked) startLogin();
-        ImVec2 ca{tl.x + 10, tl.y + 36}, cb{tl.x + sz.x - 10, tl.y + sz.y - 8};
+        ImVec2 sz{280 * k, 500 * k}, tl = itemTL("friends", o, area, sz);
+        dl->AddRectFilled(tl, {tl.x + sz.x, tl.y + sz.y}, C(PANEL, .93f), 14);
+        dl->AddRectFilled(tl, {tl.x + sz.x, tl.y + 48}, C(ACb()), 14, ImDrawFlags_RoundCornersTop);
+        std::string title = "Друзья мои  " + std::to_string(G.friends.size());
+        textAt(dl, fBold, 19, {tl.x + 16, tl.y + 11}, C(0xffffff), title.c_str());
+        ImVec2 ca{tl.x + 8, tl.y + 56}, cb{tl.x + sz.x - 8, tl.y + sz.y - 54};
+        if (ImGui::IsMouseHoveringRect(ca, cb) && !G.edit) G.frScroll -= io.MouseWheel * 48;
+        G.frScroll = std::clamp(G.frScroll, 0.f, std::max(0.f, G.friends.size() * 50.f - (cb.y - ca.y)));
         dl->PushClipRect(ca, cb, true);
-        if (G.friends.empty()) textAt(dl, fReg, 15, {ca.x + 6, ca.y + 12}, C(MUTED), "Друзей не видно (список скрыт, пуст или ещё грузится)");
-        float total = 0;
-        for (auto& f : G.friends) total += 48 + textSize(fReg, 15, f.name.substr(0, 14).c_str()).x + 18;
-        float maxS = std::max(0.f, total - (cb.x - ca.x));
-        if (ImGui::IsMouseHoveringRect(ca, cb) && !G.edit) G.frScroll -= io.MouseWheel * 40;
-        G.frScroll = std::clamp(G.frScroll, 0.f, maxS);
-        float x = ca.x - G.frScroll;
+        if (G.friends.empty()) {
+            textAt(dl, fSmall, 15, {ca.x + 8, ca.y + 10}, C(MUTED), "Пока пусто: список скрыт");
+            textAt(dl, fSmall, 15, {ca.x + 8, ca.y + 32}, C(MUTED), "или ещё загружается.");
+        }
+        float y = ca.y - G.frScroll;
         for (auto& f : G.friends) {
-            std::string nm = f.name.substr(0, 14);
-            float w = 48 + textSize(fReg, 15, nm.c_str()).x + 10;
-            dl->AddRectFilled({x, ca.y + 2}, {x + w, ca.y + 42}, C(PANEL2), 12);
-            if (f.tex.srv) dl->AddImageRounded(TID(f.tex), {x + 6, ca.y + 6}, {x + 40, ca.y + 38}, {0, 0}, {1, 1}, C(0xffffff), 17);
-            else dl->AddCircleFilled({x + 23, ca.y + 22}, 16, C(MIX(PANEL2, ACa(), .5f)));
-            textAt(dl, fReg, 15, {x + 46, ca.y + 12}, C(TXT), nm.c_str());
-            x += w + 8;
+            dl->AddRectFilled({ca.x, y}, {cb.x, y + 44}, C(PANEL2), 10);
+            if (f.tex.srv) dl->AddImageRounded(TID(f.tex), {ca.x + 6, y + 5}, {ca.x + 40, y + 39}, {0, 0}, {1, 1}, C(0xffffff), 17);
+            else dl->AddCircleFilled({ca.x + 23, y + 22}, 17, C(MIX(PANEL2, ACa(), .5f)));
+            textAt(dl, fReg, 18, {ca.x + 50, y + 11}, C(TXT), f.name.c_str());
+            y += 50;
         }
         dl->PopClipRect();
+        Btn3D r = btn3d(dl, "frrefresh", {tl.x + 12, tl.y + sz.y - 46}, {sz.x - 24, 32}, PANEL2, !G.edit);
+        textCenter(dl, fBold, 16, {tl.x + sz.x / 2, tl.y + sz.y - 30 + r.off}, C(TXT), "Обновить");
+        if (r.clicked) startLogin();
+        if (G.edit) dragHandle("friends", tl, sz, o, area);
     }
+    if (G.edit) textCenter(dl, fBold, 20, {o.x + area.x / 2, o.y + 100}, C(0xfacc15), "Перетаскивай блоки мышью, потом нажми «Готово»");
 }
 
 // ===================== библиотека (выбор игры) =====================
@@ -1589,62 +1785,70 @@ static void childBegin(const char* id, ImVec2 o, ImVec2 area) {
 }
 
 // ===================== страницы =====================
+static Tex skyPrev(const std::string& n) {
+    auto it = G.prev.find(n);
+    if (it != G.prev.end()) return it->second;
+    Img im; Tex t;
+    if (loadImgFile(SKIES / P(n) / "ft.png", im, 360)) { t = makeTex(im); G.prev[n] = t; }  // нет файла — попробуем позже
+    return t;
+}
+static bool skyTile(const std::string& title, const Tex& tx, bool active, unsigned fallback) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 p = ImGui::GetCursorScreenPos(), s{248, 176};
+    bool c = ImGui::InvisibleButton(title.c_str(), s);
+    bool hv = ImGui::IsItemHovered();
+    float o = hv ? -4.f : 0.f;
+    ImVec2 a{p.x, p.y + o}, b{p.x + s.x, p.y + s.y + o};
+    if (tx.srv) dl->AddImageRounded(TID(tx), a, b, {0, .15f}, {1, .85f}, C(0xffffff), 14);
+    else dl->AddRectFilledMultiColor(a, b, C(fallback), C(fallback), C(MIX(fallback, 0x000000, .6f)), C(MIX(fallback, 0x000000, .6f)));
+    dl->AddRectFilled({a.x, b.y - 40}, b, C(0x000000, .6f), 14, ImDrawFlags_RoundCornersBottom);
+    dl->PushClipRect(a, b, true);
+    textAt(dl, fBold, 18, {a.x + 12, b.y - 31}, C(0xffffff), title.c_str());
+    dl->PopClipRect();
+    if (active) {
+        dl->AddRect(a, b, C(0x4ade80), 14, 0, 4);
+        dl->AddRectFilled({a.x + 10, a.y + 10}, {a.x + 90, a.y + 36}, C(0x16a34a), 13);
+        textCenter(dl, fBold, 15, {a.x + 50, a.y + 23}, C(0xffffff), "Стоит");
+    } else if (hv) dl->AddRect(a, b, C(ACa()), 14, 0, 3);
+    return c;
+}
 static void pageSky(ImVec2 o, ImVec2 area) {
-    ImGui::SetCursorScreenPos({o.x + 16, o.y + 16});
-    ImGui::BeginChild("skyL", {330, area.y - 32}, false);
-    ImGui::PushFont(fBold); ImGui::TextColored(CV(ACa()), "МОИ НЕБЕСА"); ImGui::PopFont();
-    auto mine = mySkies();
-    for (auto& n : mine)
-        if (ImGui::Selectable(n.c_str(), G.selKind == 0 && G.selKey == n)) { G.selKind = 0; G.selKey = n; loadThumbs(n); }
-    if (mine.empty()) ImGui::TextDisabled("пока пусто");
-    ImGui::Spacing();
-    ImGui::PushFont(fBold); ImGui::TextColored(CV(ACa()), "ИЗ ROBLOX STUDIO"); ImGui::PopFont();
-    for (auto& [k, v] : G.sets) {
-        std::string label = k; std::replace(label.begin(), label.end(), '|', '/');
-        if (ImGui::Selectable(label.c_str(), G.selKind == 1 && G.selKey == k)) { G.selKind = 1; G.selKey = k; for (auto& t : G.thumbs) freeTex(t); }
-    }
-    if (G.sets.empty()) ImGui::TextDisabled("Studio не найдена");
-    ImGui::EndChild();
-    ImGui::SetCursorScreenPos({o.x + 362, o.y + 16});
-    ImGui::BeginChild("skyR", {area.x - 378, area.y - 32}, false);
-    ImGui::PushFont(fBig);
-    std::string title = G.selKind < 0 ? "Выбери небо слева" : G.selKey;
-    std::replace(title.begin(), title.end(), '|', '/');
-    ImGui::TextWrapped("%s", title.c_str());
-    ImGui::PopFont();
-    ImGui::PushStyleColor(ImGuiCol_Text, CV(MUTED));
-    ImGui::TextWrapped("Наборы из Roblox Studio ищутся автоматически. Свои: папка с 6 картинками (bk, dn, ft, lf, rt, up) или одна картинка. "
-                       "Работает в играх без собственного неба; после смены нужен перезаход в игру. Выбранное своё небо показывается и фоном лаунчера.");
-    ImGui::PopStyleColor();
-    if (G.selKind == 0) {
-        const char* nm[6] = {"сзади", "низ", "спереди", "слева", "справа", "верх"};
-        for (int i = 0; i < 6; i++) {
-            ImGui::BeginGroup();
-            if (G.thumbs[i].srv) ImGui::Image(TID(G.thumbs[i]), {150, 150}); else ImGui::Dummy({150, 150});
-            ImGui::TextDisabled("%s", nm[i]);
-            ImGui::EndGroup();
-            if (i % 3 != 2) ImGui::SameLine();
-        }
-    }
-    if (AccBtn("Применить", {170, 42})) { if (G.selKind >= 0) skyUse(G.selKind == 0 ? "mine" : "studio", G.selKey); else say("Сначала выбери небо"); }
-    ImGui::SameLine();
-    if (ImGui::Button("Удалить", {130, 42}) && G.selKind == 0) {
-        std::error_code ec; fs::remove_all(SKIES / P(G.selKey), ec); G.selKind = -1; for (auto& t : G.thumbs) freeTex(t);
+    childBegin("sky", o, area);
+    ImGui::TextColored(CV(MUTED), "Нажми на небо, и оно сразу встанет в игру. Видно в играх без своего неба, после смены перезайди в игру.");
+    if (AccBtn("+ Одна картинка", {200, 42})) {
+        std::string f = pickPath(false);
+        if (!f.empty()) { for (auto& p : G.pending) p = P(f); G.askName = true; G.nameBuf[0] = 0; }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Оригинал", {140, 42})) skyRestore();
-    if (ImGui::Button("Добавить папку (6 граней)", {250, 42})) {
+    if (AccBtn("+ Папка из 6 граней", {240, 42})) {
         std::string d = pickPath(true);
         if (!d.empty()) {
             FaceSet f;
             if (detectFaces(P(d), f)) { G.pending = f; G.askName = true; G.nameBuf[0] = 0; }
-            else say("Нужно 6 картинок: bk/dn/ft/lf/rt/up (или back/down/front/left/right/top) в названии");
+            else say("Нужно 6 картинок: bk/dn/ft/lf/rt/up в названии");
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Добавить одну картинку", {230, 42})) {
-        std::string f = pickPath(false);
-        if (!f.empty()) { for (auto& p : G.pending) p = P(f); G.askName = true; G.nameBuf[0] = 0; }
+    if (ImGui::Button("Вернуть оригинал", {200, 42})) skyRestore();
+    ImGui::SameLine();
+    if (ImGui::Button("Удалить выбранное", {210, 42}) && G.selKind == 0) {
+        std::error_code ec; fs::remove_all(SKIES / P(G.selKey), ec);
+        auto it = G.prev.find(G.selKey); if (it != G.prev.end()) { freeTex(it->second); G.prev.erase(it); }
+        G.selKind = -1;
+    }
+    ImGui::Spacing();
+    int cols = std::max(1, (int)(ImGui::GetContentRegionAvail().x / 264)), i = 0;
+    auto next = [&] { if (++i % cols) ImGui::SameLine(0, 16); };
+    for (auto& n : mySkies()) {
+        ImGui::PushID(i);
+        if (skyTile(n, skyPrev(n), cfg.skyKind == "mine" && cfg.skyKey == n, 0x312e81)) { G.selKind = 0; G.selKey = n; skyUse("mine", n); }
+        ImGui::PopID(); next();
+    }
+    for (auto& [key, v] : G.sets) {
+        std::string l = "Studio: " + key.substr(key.find('|') + 1);
+        ImGui::PushID(key.c_str());
+        if (skyTile(l, Tex(), cfg.skyKind == "studio" && cfg.skyKey == key, 0x1d4ed8)) { G.selKind = 1; G.selKey = key; skyUse("studio", key); }
+        ImGui::PopID(); next();
     }
     ImGui::EndChild();
 }
@@ -1726,6 +1930,18 @@ static void pageSettings(ImVec2 o, ImVec2 area) {
     if (AccBtn("Сменить игрока", {0, 0})) { setStr(G.nickBuf, 64, cfg.nick); G.loginState = 0; cfg.onboarded = false; cfgDirty = true; }
     ImGui::SameLine();
     if (ImGui::Button("Обновить скин и друзей")) startLogin();
+    ImGui::TextColored(CV(ACa()), "Точный 3D-скин");
+    ImGui::PushStyleColor(ImGuiCol_Text, CV(MUTED));
+    ImGui::TextWrapped("С марта 2026 Roblox отдаёт 3D-модель только по API-ключу. Нажми «Получить ключ», создай API Key, в Access Permissions добавь "
+                       "thumbnails с правом read, скопируй ключ и вставь сюда. Ключ хранится только на этом компьютере, никому его не показывай.");
+    ImGui::PopStyleColor();
+    if (!G.skinMsg.empty()) ImGui::TextColored(CV(0xf87171), "%s", G.skinMsg.c_str());
+    ImGui::SetNextItemWidth(520);
+    ch |= ImGui::InputTextWithHint("##key", "API-ключ Roblox (необязательно)", cfg.apiKey, sizeof(cfg.apiKey), ImGuiInputTextFlags_Password);
+    ImGui::SameLine();
+    if (ImGui::Button("Получить ключ")) shellOpen("https://create.roblox.com/dashboard/credentials");
+    ImGui::SameLine();
+    if (AccBtn("Загрузить мой скин", {0, 0})) startLogin();
     pathRow("Своя картинка по центру вместо 3D (необязательно)", cfg.centerImg, sizeof(cfg.centerImg), false);
     ImGui::SetNextItemWidth(520);
     ch |= ImGui::InputTextWithHint("##game", "ID игры (place id). Пусто: запустится клиент Roblox", cfg.game, sizeof(cfg.game));
@@ -1816,37 +2032,32 @@ static void frame(float dt) {
     else if (G.overlayMode) { ga = 1; drawOverlay(ds); }
     else {
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float NAV = 58, STAT = 26;
-        dl->AddRectFilled({0, 0}, {ds.x, NAV}, IM_COL32(20, 24, 41, 255));
-        ga = 1;
-        textAt(dl, fBold, 22, {22, 15}, C(ACa()), "RBX LAUNCHER");
-        const char* names[5] = {"Главная", "Небо", "Оптимизация", "Визуалы в игре", "Настройки"};
-        float x = 250;
-        for (int i = 0; i < 5; i++) {
-            float w = textSize(fBold, 16, names[i]).x + 40;
-            ImVec2 p{x, 11}, s{w, 36};
-            Hit h = hit(("nav" + std::to_string(i)).c_str(), p, s);
-            if (G.page == i || (i == 0 && G.page == 5)) dl->AddRectFilled(p, {p.x + s.x, p.y + s.y}, C(ACb()), 18);
-            else if (h.hv > .01f) dl->AddRectFilled(p, {p.x + s.x, p.y + s.y}, C(PANEL2, h.hv), 18);
-            textCenter(dl, fBold, 16, {p.x + s.x / 2, p.y + s.y / 2}, C(TXT), names[i]);
-            if (h.clicked && G.page != i) goPage(i);
-            x += w + 6;
-        }
         ga = G.fade;
-        ImVec2 o{0, NAV}, area{ds.x, ds.y - NAV - STAT};
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::max(.02f, ga));
-        switch (G.page) {
-            case 0: drawHome(o, area, dt); break;
-            case 1: pageSky(o, area); break;
-            case 2: pageOpt(o, area); break;
-            case 3: pageMods(o, area); break;
-            case 4: pageSettings(o, area); break;
-            default: drawLibrary(o, area, dt); break;
+        if (G.page == 0) drawHome({0, 0}, ds, dt);
+        else if (G.page == 5) drawLibrary({0, 0}, ds, dt);
+        else {
+            ga = 1;
+            drawScene(dl, {0, 0}, ds, dt);
+            dl->AddRectFilled({0, 0}, ds, C(0x05060d, .72f));
+            const char* names[5] = {"", "Небо", "Оптимизация игры", "Визуалы в игре", "Настройки"};
+            Btn3D back = btn3d(dl, "back", {24, 22}, {150, 46}, 0xdc2f3c);
+            textCenter(dl, fBold, 20, {99, 45 + back.off}, C(0xffffff), "<  Лобби");
+            textCenter(dl, fBig, 36, {ds.x / 2, 45}, C(0xffffff), names[std::clamp(G.page, 0, 4)]);
+            if (back.clicked) goPage(0);
+            ga = G.fade;
+            float w = std::min(1140.f, ds.x - 40);
+            ImVec2 o{(ds.x - w) / 2, 80}, area{w, ds.y - 80 - 28};
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::max(.02f, ga));
+            switch (G.page) {
+                case 1: pageSky(o, area); break;
+                case 2: pageOpt(o, area); break;
+                case 3: pageMods(o, area); break;
+                default: pageSettings(o, area); break;
+            }
+            ImGui::PopStyleVar();
         }
-        ImGui::PopStyleVar();
         ga = 1;
-        dl->AddRectFilled({0, ds.y - STAT}, {ds.x, ds.y}, C(BG));
-        textAt(dl, fSmall, 14, {16, ds.y - STAT + 5}, C(MUTED), G.status.c_str());
+        textAt(dl, fSmall, 14, {12, ds.y - 20}, C(MUTED), G.status.c_str());
     }
     if (G.askName) { ImGui::OpenPopup("Название неба"); G.askName = false; }
     ImGui::SetNextWindowPos({ds.x / 2, ds.y / 2}, ImGuiCond_Always, {.5f, .5f});
@@ -1915,7 +2126,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
         std::string p = std::string("C:\\Windows\\Fonts\\") + f;
         return fs::exists(p) ? io.Fonts->AddFontFromFileTTF(p.c_str(), sz, nullptr, rg) : nullptr;
     };
-    fReg = font("segoeui.ttf", 18); fSmall = font("segoeui.ttf", 14); fBold = font("segoeuib.ttf", 18); fBig = font("segoeuib.ttf", 28);
+    fReg = font("segoeui.ttf", 19); fSmall = font("segoeui.ttf", 15); fBold = font("segoeuib.ttf", 22); fBig = font("seguibl.ttf", 40);
+    if (!fBig) fBig = font("segoeuib.ttf", 40);
     if (!fReg) { fReg = io.Fonts->AddFontDefault(); fSmall = fBold = fBig = fReg; }
     if (!fSmall) fSmall = fReg;
     if (!fBold) fBold = fReg;
@@ -1925,6 +2137,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_dev, g_ctx);
     init3D();
+    buildGpuModel(blockyModel({0xf5cd30, 0x0d69ac, 0xf5cd30, 0xf5cd30, 0xa4bd47, 0xa4bd47}));
+    G.yaw = .35f;
+    std::thread(makeSkies).detach();
 
     { Img im; if (loadImgFile(AVATARF, im)) G.avatar = makeTex(im); }
     registerHotkey();
